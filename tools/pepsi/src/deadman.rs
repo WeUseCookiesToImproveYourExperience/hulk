@@ -6,9 +6,7 @@ use std::time::Duration;
 use color_eyre::Result;
 use std::io::prelude::*;
 use std::io::stdin;
-use crossterm::terminal::{enable_raw_mode, disable_raw_mode};
-use ctrlc;
-use std;
+use std::{io::Read, os::fd::AsRawFd};
 
 const INTERVAL: Duration = Duration::from_millis(100);
 
@@ -32,9 +30,26 @@ async fn broadcast() {
 
 
 fn ctrlc_handler() {
-    disable_raw_mode().expect("Failed to disable raw mode");
+    disable_mode()?;
     // disable totmann
     std::process::exit(0);
+}
+
+
+fn enable_mode() -> Result<()> {
+    let fd = std::io::stdin().as_raw_fd();
+    let mut term = termios::Termios::from_fd(fd)?;
+    term.c_lflag &= !termios::ICANON;
+    termios::tcsetattr(fd, termios::TCSANOW, &term)?;
+    Ok(())
+}
+
+fn disable_mode() -> Result<()> {
+    let fd = std::io::stdin().as_raw_fd();
+    let mut term = termios::Termios::from_fd(fd)?;
+    term.c_lflag |= termios::ICANON;
+    termios::tcsetattr(fd, termios::TCSANOW, &term)?;
+    Ok(())
 }
 
 
@@ -45,14 +60,14 @@ pub async fn deadman(arguments: Arguments) -> Result<()> {
     // start broadcasting
     tokio::spawn(broadcast());
     loop {
-    enable_raw_mode()?;
+        enable_mode()?;
     //let mut buffer = String::new();
     let mut buffer = [0; 1];
     //let mut buffer: u8 = 0
-    let userinput = stdin().read(&mut buffer);
-    let _ = disable_raw_mode()?;
+    let _ = stdin().read(&mut buffer);
     // println!("Typed: {}", buffer[0]);
-    const NEW_LINE: u8 = 0x0D;
+    disable_mode()?;
+    const NEW_LINE: u8 = 0x0A;
     const SPACE: u8 = 0x20;
     const CTRL_C: u8 = 0x03;
     match buffer[0] {

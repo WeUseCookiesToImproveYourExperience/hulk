@@ -30,6 +30,7 @@ use tensorrt_compile::tensorrt_compile;
 use tracing::warn;
 use upload::upload;
 use wifi::wifi;
+use deadman::deadman;
 
 mod aliveness;
 mod boosterize;
@@ -56,6 +57,7 @@ mod shell;
 mod tensorrt_compile;
 mod upload;
 mod wifi;
+mod deadman;
 
 #[derive(Parser)]
 #[clap(version, name = "pepsi")]
@@ -168,6 +170,8 @@ enum Command {
         visible_alias = "drahtlos"
     )]
     WiFi(wifi::Arguments),
+    #[command(visible_alias = "totmann")]
+    Deadman(deadman::Arguments),
 }
 
 #[tokio::main]
@@ -285,6 +289,9 @@ async fn main() -> Result<()> {
         Command::WiFi(arguments) => wifi(arguments)
             .await
             .wrap_err("failed to execute wifi command")?,
+        Command::Deadman(arguments) => deadman(arguments)
+            .await
+            .wrap_err("failed to execute deadman command")?,
     }
 
     Ok(())

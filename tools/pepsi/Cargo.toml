@@ -15,6 +15,8 @@ chrono = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 color-eyre = { workspace = true }
+crossterm = "0.29.0"
+ctrlc = "3.5.2"
 futures-util = { workspace = true }
 glob = { workspace = true }
 indicatif = { workspace = true }

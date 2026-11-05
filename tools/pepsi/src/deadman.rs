@@ -1,14 +1,14 @@
 use argument_parsers::RobotAddress;
 use clap::Args;
-use tokio::time::sleep;
 use std::time::Duration;
+use tokio::time;
 
 use color_eyre::Result;
-use std::io::prelude::*;
-use std::io::stdin;
-use std::{io::Read, os::fd::AsRawFd};
+use crossterm::event::{Event, KeyCode, KeyEvent};
+use std::os::fd::AsRawFd;
+use tokio_util::sync::CancellationToken;
 
-const INTERVAL: Duration = Duration::from_millis(100);
+const SLEEP_DURATION: Duration = Duration::from_millis(100);
 
 #[derive(Args)]
 pub struct Arguments {
@@ -17,24 +17,40 @@ pub struct Arguments {
     pub robot: RobotAddress,
 }
 
+#[derive(Debug)]
+enum Message {
+    KeepAlive,
+    //save shutdown
+    Defuse,
+}
 
-async fn broadcast() {
-    let mut x = 0;
+fn send_message(robot: RobotAddress, message: Message) {
+    println!("{:?} to robot {}", message, robot.ip);
+}
+
+async fn broadcast(cancellation_token: CancellationToken, robot: RobotAddress) {
+    let mut interval = time::interval(SLEEP_DURATION);
+
     loop {
-        println!("{}",x);
-        sleep(INTERVAL).await;
-        x = x+1;
+        tokio::select! {
+        _ = cancellation_token.cancelled() => break,
+        _ = interval.tick() => send_message(robot, Message::KeepAlive)
+        }
     }
 }
 
-
-
-fn ctrlc_handler() {
-    disable_mode()?;
-    // disable totmann
-    std::process::exit(0);
+fn ctrlc_handler(robot: RobotAddress, cancellation_token: CancellationToken) {
+    terminate_deadman(robot, cancellation_token, false).expect("failed to terminate");
 }
 
+fn terminate_deadman(robot: RobotAddress, cancellation_token: CancellationToken, hard: bool) -> Result<()> {
+    if !hard {
+        send_message(robot, Message::Defuse);
+    }
+    cancellation_token.cancel();
+    disable_mode()?;
+    std::process::exit(0);
+}
 
 fn enable_mode() -> Result<()> {
     let fd = std::io::stdin().as_raw_fd();
@@ -52,30 +68,33 @@ fn disable_mode() -> Result<()> {
     Ok(())
 }
 
-
 pub async fn deadman(arguments: Arguments) -> Result<()> {
+    // a canncelation token to tell the other tokio task to stop sending
+    let cancellation_token = CancellationToken::new();
+
     // set handler to reset the terminal even on SIGTERM
-    ctrlc::set_handler(ctrlc_handler)?;
+    ctrlc::set_handler({
+        let cancellation_token = cancellation_token.clone();
+        let robot = arguments.robot.clone();
+        move || ctrlc_handler(robot.clone(), cancellation_token.clone())
+    })?;
 
     // start broadcasting
-    tokio::spawn(broadcast());
+    tokio::spawn(broadcast(cancellation_token.clone(), arguments.robot.clone()));
+
+    enable_mode()?;
+
     loop {
-        enable_mode()?;
-    //let mut buffer = String::new();
-    let mut buffer = [0; 1];
-    //let mut buffer: u8 = 0
-    let _ = stdin().read(&mut buffer);
-    // println!("Typed: {}", buffer[0]);
-    disable_mode()?;
-    const NEW_LINE: u8 = 0x0A;
-    const SPACE: u8 = 0x20;
-    const CTRL_C: u8 = 0x03;
-    match buffer[0] {
-       NEW_LINE => println!("Pressed enter"),
-       SPACE => println!("Pressed space"),
-       CTRL_C => return Ok(()),
-       x => println!("{x}"),
+        match crossterm::event::read()? {
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                ..
+            }) => terminate_deadman(arguments.robot, cancellation_token.clone(), true)?,
+            Event::Key(KeyEvent {
+                code: KeyCode::Char(' '),
+                ..
+            }) => terminate_deadman(arguments.robot, cancellation_token.clone(), true)?,
+            _ => {}
+        }
     }
-    }
-    //println!("{}", arguments.robot);
 }

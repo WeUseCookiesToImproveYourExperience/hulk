@@ -12,6 +12,7 @@ use aliveness::aliveness;
 use boosterize::boosterize;
 use cargo::{build, cargo, check, clippy, install, nextest, run, test};
 use completions::completions;
+use deadman::deadman;
 use game_branch::game_branch;
 use gammaray::gammaray;
 use hulk::hulk;
@@ -30,12 +31,12 @@ use tensorrt_compile::tensorrt_compile;
 use tracing::warn;
 use upload::upload;
 use wifi::wifi;
-use deadman::deadman;
 
 mod aliveness;
 mod boosterize;
 mod cargo;
 mod completions;
+mod deadman;
 mod deploy_config;
 mod format;
 mod game_branch;
@@ -57,7 +58,6 @@ mod shell;
 mod tensorrt_compile;
 mod upload;
 mod wifi;
-mod deadman;
 
 #[derive(Parser)]
 #[clap(version, name = "pepsi")]

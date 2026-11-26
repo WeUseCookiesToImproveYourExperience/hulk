@@ -7,8 +7,12 @@ use color_eyre::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent};
 use std::os::fd::AsRawFd;
 use tokio_util::sync::CancellationToken;
+use std::net::TcpStream;
+use std::io::Write;
+use serde::{Serialize, Deserialize};
 
 const SLEEP_DURATION: Duration = Duration::from_millis(100);
+const PORT: u16 = 0xdead;
 
 #[derive(Args)]
 pub struct Arguments {
@@ -17,24 +21,27 @@ pub struct Arguments {
     pub robot: RobotAddress,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 enum Message {
     KeepAlive,
-    //save shutdown
+    //safe shutdown
     Defuse,
 }
 
-fn send_message(robot: RobotAddress, message: Message) {
+fn send_message(stream: &mut TcpStream, robot: RobotAddress, message: Message) {
+    serde_json::to_writer(stream, &message).unwrap();
+//    stream.write(message.to_writer).unwrap();
     println!("{:?} to robot {}", message, robot.ip);
 }
 
 async fn broadcast(cancellation_token: CancellationToken, robot: RobotAddress) {
+    let mut stream = TcpStream::connect(("127.0.0.1", 443)).unwrap();
     let mut interval = time::interval(SLEEP_DURATION);
 
     loop {
         tokio::select! {
         _ = cancellation_token.cancelled() => break,
-        _ = interval.tick() => send_message(robot, Message::KeepAlive)
+        _ = interval.tick() => send_message(&mut stream, robot, Message::KeepAlive)
         }
     }
 }
@@ -45,7 +52,9 @@ fn ctrlc_handler(robot: RobotAddress, cancellation_token: CancellationToken) {
 
 fn terminate_deadman(robot: RobotAddress, cancellation_token: CancellationToken, hard: bool) -> Result<()> {
     if !hard {
-        send_message(robot, Message::Defuse);
+        let mut stream = TcpStream::connect(("127.0.0.1", 444)).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        send_message(&mut stream, robot, Message::Defuse);
     }
     cancellation_token.cancel();
     disable_mode()?;

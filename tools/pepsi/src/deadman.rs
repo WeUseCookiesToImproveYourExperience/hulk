@@ -6,10 +6,9 @@ use tokio::time;
 use color_eyre::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent};
 use std::os::fd::AsRawFd;
-use tokio_util::sync::CancellationToken;
 use std::net::TcpStream;
-use std::io::Write;
 use serde::{Serialize, Deserialize};
+use tokio::sync::mpsc;
 
 const SLEEP_DURATION: Duration = Duration::from_millis(100);
 const PORT: u16 = 0xdead;
@@ -22,41 +21,44 @@ pub struct Arguments {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-enum Message {
+enum TcpMessage {
     KeepAlive,
     //safe shutdown
     Defuse,
 }
 
-fn send_message(stream: &mut TcpStream, robot: RobotAddress, message: Message) {
+enum ShutdownCommand {
+    Hard,
+    Soft,
+}
+
+fn send_message(stream: &mut TcpStream, robot: RobotAddress, message: TcpMessage) {
     serde_json::to_writer(stream, &message).unwrap();
-//    stream.write(message.to_writer).unwrap();
     println!("{:?} to robot {}", message, robot.ip);
 }
 
-async fn broadcast(cancellation_token: CancellationToken, robot: RobotAddress) {
+async fn broadcast(mut receiver: mpsc::Receiver<ShutdownCommand>, robot: RobotAddress) {
     let mut stream = TcpStream::connect(("127.0.0.1", 443)).unwrap();
     let mut interval = time::interval(SLEEP_DURATION);
 
     loop {
         tokio::select! {
-        _ = cancellation_token.cancelled() => break,
-        _ = interval.tick() => send_message(&mut stream, robot, Message::KeepAlive)
+        Some(command) = receiver.recv() => match command {
+           ShutdownCommand::Soft => send_message(&mut stream, robot, TcpMessage::Defuse),
+           ShutdownCommand::Hard => break,
+        },
+        _ = interval.tick() => send_message(&mut stream, robot, TcpMessage::KeepAlive)
         }
     }
 }
 
-fn ctrlc_handler(robot: RobotAddress, cancellation_token: CancellationToken) {
-    terminate_deadman(robot, cancellation_token, false).expect("failed to terminate");
+fn ctrlc_handler(transmitter: mpsc::Sender<ShutdownCommand>) {
+    terminate_deadman(transmitter, ShutdownCommand::Soft).expect("failed to terminate");
 }
 
-fn terminate_deadman(robot: RobotAddress, cancellation_token: CancellationToken, hard: bool) -> Result<()> {
-    if !hard {
-        let mut stream = TcpStream::connect(("127.0.0.1", 444)).unwrap();
-        std::thread::sleep(Duration::from_millis(1000));
-        send_message(&mut stream, robot, Message::Defuse);
-    }
-    cancellation_token.cancel();
+fn terminate_deadman(transmitter: mpsc::Sender<ShutdownCommand>, shutdown_command: ShutdownCommand) -> Result<()> {
+    let handle = tokio::runtime::Handle::current();
+    handle.block_on(transmitter.send(shutdown_command));
     disable_mode()?;
     std::process::exit(0);
 }
@@ -78,31 +80,25 @@ fn disable_mode() -> Result<()> {
 }
 
 pub async fn deadman(arguments: Arguments) -> Result<()> {
-    // a canncelation token to tell the other tokio task to stop sending
-    let cancellation_token = CancellationToken::new();
+    let (transmitter, receiver) = mpsc::channel(10);
 
     // set handler to reset the terminal even on SIGTERM
     ctrlc::set_handler({
-        let cancellation_token = cancellation_token.clone();
-        let robot = arguments.robot.clone();
-        move || ctrlc_handler(robot.clone(), cancellation_token.clone())
+        let transmitter = transmitter.clone();
+        move || ctrlc_handler(transmitter.clone())
     })?;
 
     // start broadcasting
-    tokio::spawn(broadcast(cancellation_token.clone(), arguments.robot.clone()));
+    tokio::spawn(broadcast(receiver, arguments.robot.clone()));
 
     enable_mode()?;
 
     loop {
         match crossterm::event::read()? {
             Event::Key(KeyEvent {
-                code: KeyCode::Enter,
+                code: KeyCode::Enter | KeyCode::Char(' '),
                 ..
-            }) => terminate_deadman(arguments.robot, cancellation_token.clone(), true)?,
-            Event::Key(KeyEvent {
-                code: KeyCode::Char(' '),
-                ..
-            }) => terminate_deadman(arguments.robot, cancellation_token.clone(), true)?,
+            }) => terminate_deadman(transmitter.clone(), ShutdownCommand::Hard)?,
             _ => {}
         }
     }

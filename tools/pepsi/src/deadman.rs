@@ -5,9 +5,9 @@ use tokio::time;
 
 use color_eyre::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent};
-use std::os::fd::AsRawFd;
+use serde::{Deserialize, Serialize};
 use std::net::TcpStream;
-use serde::{Serialize, Deserialize};
+use std::os::fd::AsRawFd;
 use tokio::sync::mpsc;
 
 const SLEEP_DURATION: Duration = Duration::from_millis(100);
@@ -37,30 +37,39 @@ fn send_message(stream: &mut TcpStream, robot: RobotAddress, message: TcpMessage
     println!("{:?} to robot {}", message, robot.ip);
 }
 
-async fn broadcast(mut receiver: mpsc::Receiver<ShutdownCommand>, robot: RobotAddress) {
-    let mut stream = TcpStream::connect(("127.0.0.1", 443)).unwrap();
+async fn broadcast(
+    mut receiver: mpsc::Receiver<ShutdownCommand>,
+    robot: RobotAddress,
+) -> Result<()> {
+    let mut stream = TcpStream::connect(("127.0.0.1", 443))?;
     let mut interval = time::interval(SLEEP_DURATION);
 
     loop {
         tokio::select! {
-        Some(command) = receiver.recv() => match command {
-           ShutdownCommand::Soft => send_message(&mut stream, robot, TcpMessage::Defuse),
-           ShutdownCommand::Hard => break,
-        },
-        _ = interval.tick() => send_message(&mut stream, robot, TcpMessage::KeepAlive)
+            Some(command) = receiver.recv() => match command {
+                ShutdownCommand::Soft => {send_message(&mut stream, robot, TcpMessage::Defuse); break;},
+                ShutdownCommand::Hard => break,
+            },
+            _ = interval.tick() => send_message(&mut stream, robot, TcpMessage::KeepAlive)
         }
     }
+    Ok(())
 }
 
 fn ctrlc_handler(transmitter: mpsc::Sender<ShutdownCommand>) {
     terminate_deadman(transmitter, ShutdownCommand::Soft).expect("failed to terminate");
 }
 
-fn terminate_deadman(transmitter: mpsc::Sender<ShutdownCommand>, shutdown_command: ShutdownCommand) -> Result<()> {
-    let handle = tokio::runtime::Handle::current();
-    handle.block_on(transmitter.send(shutdown_command));
+fn terminate_deadman(
+    transmitter: mpsc::Sender<ShutdownCommand>,
+    shutdown_command: ShutdownCommand,
+) -> Result<()> {
+    //let handle = tokio::runtime::Handle::current();
+    //handle.block_on(transmitter.send(shutdown_command)).unwrap();
+
+    transmitter.blocking_send(shutdown_command)?;
     disable_mode()?;
-    std::process::exit(0);
+    Ok(())
 }
 
 fn enable_mode() -> Result<()> {
@@ -79,6 +88,18 @@ fn disable_mode() -> Result<()> {
     Ok(())
 }
 
+fn keybaord_listener(transmitter: mpsc::Sender<ShutdownCommand>) -> Result<()> {
+    loop {
+        match crossterm::event::read()? {
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter | KeyCode::Char(' '),
+                ..
+            }) => return terminate_deadman(transmitter, ShutdownCommand::Hard),
+            _ => {}
+        }
+    }
+}
+
 pub async fn deadman(arguments: Arguments) -> Result<()> {
     let (transmitter, receiver) = mpsc::channel(10);
 
@@ -88,18 +109,18 @@ pub async fn deadman(arguments: Arguments) -> Result<()> {
         move || ctrlc_handler(transmitter.clone())
     })?;
 
-    // start broadcasting
-    tokio::spawn(broadcast(receiver, arguments.robot.clone()));
-
     enable_mode()?;
 
-    loop {
-        match crossterm::event::read()? {
-            Event::Key(KeyEvent {
-                code: KeyCode::Enter | KeyCode::Char(' '),
-                ..
-            }) => terminate_deadman(transmitter.clone(), ShutdownCommand::Hard)?,
-            _ => {}
-        }
-    }
+    // start broadcasting
+    let broadcast_task = tokio::spawn(broadcast(receiver, arguments.robot.clone()));
+
+    let keybard_listener_task = tokio::task::spawn_blocking(move || keybaord_listener(transmitter));
+
+    let (broadcast_task_result, keybard_listener_task_result) =
+        tokio::try_join!(broadcast_task, keybard_listener_task)?;
+
+    broadcast_task_result?;
+    keybard_listener_task_result?;
+
+    Ok(())
 }
